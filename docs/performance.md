@@ -140,12 +140,22 @@ Each row builds a pre-sized list of N items, then enumerates it with `foreach`. 
 
 ### Add + lookup N entries
 
-Ratios against `Dictionary<string,int>` add-then-lookup in the same run.
+The earlier table here was labelled `<string,int>`, but `DictionaryBenchmarks` uses `<int,int>`, so its
+numbers could not come from that benchmark. The timing and BCL allocation columns are pending a re-measure
+on a dedicated machine, against `Dictionary<int,int>` add-then-lookup in the same run.
 
-| N | `Dictionary<string,int>` | `SpanDictionary<string,int>` | BCL alloc | ZA alloc |
+| N | `Dictionary<int,int>` | `SpanDictionary<int,int>` | BCL alloc | ZA alloc |
 |------:|---:|---:|---:|---:|
-| 100 | 1.00 | 0.64 | 7,392 B | 0 B |
-| 1,000 | 1.00 | 0.60 | 73,168 B | 0 B |
+| 100 | 1.00 | pending | pending | 0 B |
+| 1,000 | 1.00 | pending | pending | 0 B |
+
+### Lookup: hit, miss and miss after churn
+
+`DictionaryLookupBenchmarks` compares `TryGetValue` on 1,000 `int` keys against `Dictionary<int,int>` (the
+baseline) for a hit, a miss, and a miss after 100,000 remove/add pairs at a fixed count. Ratios are pending a
+re-measure on a dedicated machine. Open addressing now mixes the hash (golden-ratio multiply, high bits),
+masks instead of dividing, and counts tombstones toward the load factor, so a miss ends at an Empty slot
+within a few probes even after churn; `DictionaryChurnTests` pins that by probe count, not by time.
 
 > `SpanDictionary` allocates **0 bytes** because its entry array is rented from `ArrayPool<T>` and returned on `Dispose`. The open-addressing layout (no `Node` objects, no bucket chains) also eliminates the per-entry allocation overhead found in `Dictionary`.
 

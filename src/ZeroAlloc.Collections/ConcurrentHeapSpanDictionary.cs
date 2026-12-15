@@ -47,7 +47,16 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
     private readonly Lock _syncRoot = new();
     private Entry[]? _entries;
     private int _count;
-    private readonly IEqualityComparer<TKey> _comparer;
+    // Occupied plus Deleted slots. Lookups stop at the first Empty slot, so this, not _count,
+    // decides when the table is full.
+    private int _used;
+    // Only the largest power-of-two prefix of the rented array is addressed: _mask is its length
+    // minus one and _shift turns a 32-bit hash product into an index.
+    private int _mask;
+    private int _shift;
+    // Null means EqualityComparer<TKey>.Default, called directly so the JIT can devirtualize it
+    // for value-type keys.
+    private readonly IEqualityComparer<TKey>? _comparer;
     private readonly ArrayPool<Entry> _pool;
 
     private const int DefaultCapacity = 4;
@@ -73,13 +82,14 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
     /// <param name="comparer">The key comparer, or <c>null</c> to use <see cref="EqualityComparer{T}.Default"/>.</param>
     public ConcurrentHeapSpanDictionary(int capacity, IEqualityComparer<TKey>? comparer)
     {
-        if (capacity < 1) capacity = DefaultCapacity;
         _pool = ArrayPool<Entry>.Shared;
-        _entries = _pool.Rent(capacity);
+        _entries = _pool.Rent(OpenAddressing.ClampRequested(capacity));
         // ArrayPool may return a dirty buffer — always clear so all slots start as Empty.
         Array.Clear(_entries, 0, _entries.Length);
         _count = 0;
-        _comparer = comparer ?? EqualityComparer<TKey>.Default;
+        _used = 0;
+        SetTableShape(_entries.Length);
+        _comparer = comparer is null || ReferenceEquals(comparer, EqualityComparer<TKey>.Default) ? null : comparer;
     }
 
     /// <summary>Gets the number of key/value pairs currently in the dictionary.</summary>
@@ -292,6 +302,7 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
         {
             if (_entries is not null) Array.Clear(_entries, 0, _entries.Length);
             _count = 0;
+            _used = 0;
         }
     }
 
@@ -304,12 +315,25 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
             if (entries is null) return;
             _entries = null;
             _count = 0;
+            _used = 0;
             _pool.Return(entries, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<Entry>());
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int GetHash(TKey key) => _comparer.GetHashCode(key) & 0x7FFFFFFF;
+    private int GetHash(TKey key) =>
+        (_comparer is null ? EqualityComparer<TKey>.Default.GetHashCode(key) : _comparer.GetHashCode(key)) & 0x7FFFFFFF;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool KeyEquals(TKey a, TKey b) =>
+        _comparer is null ? EqualityComparer<TKey>.Default.Equals(a, b) : _comparer.Equals(a, b);
+
+    private void SetTableShape(int rentedLength)
+    {
+        int usable = OpenAddressing.UsableLength(rentedLength);
+        _mask = usable - 1;
+        _shift = OpenAddressing.Shift(usable);
+    }
 
     private bool TryGetValueLocked(TKey key, [MaybeNullWhen(false)] out TValue value)
     {
@@ -320,11 +344,11 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
             return false;
         }
         int hash = GetHash(key);
-        int capacity = entries.Length;
+        int mask = _mask;
+        int index = OpenAddressing.Start(hash, _shift);
 
-        for (int i = 0; i < capacity; i++)
+        for (int i = 0; i <= mask; i++)
         {
-            int index = (int)(((uint)hash + (uint)i) % (uint)capacity);
             ref Entry entry = ref entries[index];
 
             if (entry.State == EntryState.Empty)
@@ -335,11 +359,13 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
 
             if (entry.State == EntryState.Occupied &&
                 entry.HashCode == hash &&
-                _comparer.Equals(entry.Key, key))
+                KeyEquals(entry.Key, key))
             {
                 value = entry.Value;
                 return true;
             }
+
+            index = (index + 1) & mask;
         }
 
         value = default!;
@@ -347,43 +373,43 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
     }
 
     /// <returns>true if inserted or updated; false if key existed and insertOnly was true.</returns>
+    /// <remarks>
+    /// Overwriting an existing key never rebuilds the table. A new key rebuilds it first when
+    /// the used slots, live entries plus tombstones, would reach 3/4 of the table.
+    /// </remarks>
     private bool TryInsertLocked(TKey key, TValue value, bool insertOnly)
     {
-        if ((_count + 1) * 4 >= _entries!.Length * 3)
-        {
-            GrowLocked();
-        }
-
-        var entries = _entries;
+        var entries = _entries!;
         int hash = GetHash(key);
-        int capacity = entries!.Length;
-        int firstDeletedIndex = -1;
+        int mask = _mask;
+        int index = OpenAddressing.Start(hash, _shift);
+        int targetIndex = -1;
+        bool targetIsEmpty = false;
 
-        for (int i = 0; i < capacity; i++)
+        for (int i = 0; i <= mask; i++)
         {
-            int index = (int)(((uint)hash + (uint)i) % (uint)capacity);
             ref Entry entry = ref entries[index];
 
             if (entry.State == EntryState.Empty)
             {
-                int targetIndex = firstDeletedIndex >= 0 ? firstDeletedIndex : index;
-                ref Entry target = ref entries[targetIndex];
-                target.Key = key;
-                target.Value = value;
-                target.HashCode = hash;
-                target.State = EntryState.Occupied;
-                _count++;
-                return true;
+                // Prefer the first tombstone passed, which does not use up an Empty slot.
+                if (targetIndex < 0)
+                {
+                    targetIndex = index;
+                    targetIsEmpty = true;
+                }
+                break;
             }
 
             if (entry.State == EntryState.Deleted)
             {
-                if (firstDeletedIndex < 0)
-                    firstDeletedIndex = index;
+                if (targetIndex < 0)
+                    targetIndex = index;
+                index = (index + 1) & mask;
                 continue;
             }
 
-            if (entry.HashCode == hash && _comparer.Equals(entry.Key, key))
+            if (entry.HashCode == hash && KeyEquals(entry.Key, key))
             {
                 if (insertOnly)
                     return false;
@@ -391,21 +417,27 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
                 entry.Value = value;
                 return true;
             }
+
+            index = (index + 1) & mask;
         }
 
-        if (firstDeletedIndex >= 0)
+        // The key is new. Taking an Empty slot, or finding none, adds a used slot.
+        if (targetIndex < 0 || (targetIsEmpty && OpenAddressing.IsFull(_used, mask + 1)))
         {
-            ref Entry target = ref entries[firstDeletedIndex];
-            target.Key = key;
-            target.Value = value;
-            target.HashCode = hash;
-            target.State = EntryState.Occupied;
-            _count++;
-            return true;
+            targetIndex = RebuildLockedAndFindEmpty(hash);
+            entries = _entries!;
+            targetIsEmpty = true;
         }
 
-        GrowLocked();
-        return TryInsertLocked(key, value, insertOnly);
+        ref Entry target = ref entries[targetIndex];
+        target.Key = key;
+        target.Value = value;
+        target.HashCode = hash;
+        target.State = EntryState.Occupied;
+        _count++;
+        if (targetIsEmpty)
+            _used++;
+        return true;
     }
 
     private bool RemoveLocked(TKey key)
@@ -413,11 +445,11 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
         var entries = _entries;
         if (entries is null) return false;
         int hash = GetHash(key);
-        int capacity = entries.Length;
+        int mask = _mask;
+        int index = OpenAddressing.Start(hash, _shift);
 
-        for (int i = 0; i < capacity; i++)
+        for (int i = 0; i <= mask; i++)
         {
-            int index = (int)(((uint)hash + (uint)i) % (uint)capacity);
             ref Entry entry = ref entries[index];
 
             if (entry.State == EntryState.Empty)
@@ -425,7 +457,7 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
 
             if (entry.State == EntryState.Occupied &&
                 entry.HashCode == hash &&
-                _comparer.Equals(entry.Key, key))
+                KeyEquals(entry.Key, key))
             {
                 entry.State = EntryState.Deleted;
                 entry.Key = default!;
@@ -433,42 +465,99 @@ public sealed class ConcurrentHeapSpanDictionary<TKey, TValue>
                 _count--;
                 return true;
             }
+
+            index = (index + 1) & mask;
         }
 
         return false;
     }
 
-    private void GrowLocked()
+    /// <summary>Rebuilds the table, then returns the Empty slot where <paramref name="hash"/> belongs.</summary>
+    private int RebuildLockedAndFindEmpty(int hash)
     {
-        int newCapacity = _entries!.Length * 2;
-        if (newCapacity < DefaultCapacity) newCapacity = DefaultCapacity;
+        RebuildLocked();
+        var entries = _entries!;
+        // A rebuilt table holds no tombstones and is under 3/4 full, so the probe ends at an Empty slot.
+        int index = OpenAddressing.Start(hash, _shift);
+        while (entries[index].State != EntryState.Empty)
+            index = (index + 1) & _mask;
+        return index;
+    }
 
-        var newEntries = _pool.Rent(newCapacity);
-        var oldEntries = _entries;
+    /// <summary>
+    /// Moves the live entries into a freshly rented table, doubling it when it is at least 3/8 live
+    /// and keeping its size otherwise. Either way the tombstones are dropped.
+    /// </summary>
+    private void RebuildLocked()
+    {
+        var oldEntries = _entries!;
+        int newLength = OpenAddressing.RebuildLength(_count, _mask + 1);
+
+        var newEntries = _pool.Rent(newLength);
 
         // Clear the rented array — ArrayPool may return a dirty buffer.
         Array.Clear(newEntries, 0, newEntries.Length);
 
-        for (int i = 0; i < oldEntries.Length; i++)
+        int usable = OpenAddressing.UsableLength(newEntries.Length);
+        int newMask = usable - 1;
+        int newShift = OpenAddressing.Shift(usable);
+
+        Reinsert(oldEntries, newEntries, newMask, newShift);
+
+        _entries = newEntries;
+        _mask = newMask;
+        _shift = newShift;
+        _used = _count;
+        _pool.Return(oldEntries, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<Entry>());
+    }
+
+    private static void Reinsert(Entry[] from, Entry[] to, int mask, int shift)
+    {
+        for (int i = 0; i < from.Length; i++)
         {
-            ref Entry old = ref oldEntries[i];
+            ref Entry old = ref from[i];
             if (old.State != EntryState.Occupied)
                 continue;
 
-            int hash = old.HashCode;
-            for (int j = 0; j < newCapacity; j++)
+            int index = OpenAddressing.Start(old.HashCode, shift);
+            while (to[index].State != EntryState.Empty)
+                index = (index + 1) & mask;
+            to[index] = old;
+        }
+    }
+
+    /// <summary>Number of table slots that are Empty, which is what ends a lookup.</summary>
+    internal int EmptySlotCount
+    {
+        get
+        {
+            lock (_syncRoot)
             {
-                int index = (int)(((uint)hash + (uint)j) % (uint)newCapacity);
-                if (newEntries[index].State == EntryState.Empty)
-                {
-                    newEntries[index] = old;
-                    break;
-                }
+                int n = 0;
+                for (int i = 0; i <= _mask; i++)
+                    if (_entries![i].State == EntryState.Empty) n++;
+                return n;
             }
         }
+    }
 
-        _entries = newEntries;
-        _pool.Return(oldEntries, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<Entry>());
+    /// <summary>Number of slots in the addressed table.</summary>
+    internal int TableLength { get { lock (_syncRoot) return _mask + 1; } }
+
+    /// <summary>Probes a lookup of <paramref name="key"/> makes before it reaches an Empty slot.</summary>
+    internal int CountProbes(TKey key)
+    {
+        lock (_syncRoot)
+        {
+            int index = OpenAddressing.Start(GetHash(key), _shift);
+            for (int i = 0; i <= _mask; i++)
+            {
+                if (_entries![index].State == EntryState.Empty)
+                    return i + 1;
+                index = (index + 1) & _mask;
+            }
+            return _mask + 1;
+        }
     }
 
     /// <summary>

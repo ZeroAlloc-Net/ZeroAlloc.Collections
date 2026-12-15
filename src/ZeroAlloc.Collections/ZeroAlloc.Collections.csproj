@@ -12,6 +12,10 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="ZeroAlloc.Collections.Tests" />
+  </ItemGroup>
+
   <!-- Public API surface tracking -->
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0">
