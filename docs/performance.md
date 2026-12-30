@@ -140,12 +140,35 @@ Each row builds a pre-sized list of N items, then enumerates it with `foreach`. 
 
 ### Add + lookup N entries
 
-Ratios against `Dictionary<string,int>` add-then-lookup in the same run.
+Measured 2026-12-15 on an Intel Core i9-12900HK laptop (AC power, Windows 11, .NET 10.0.16, BenchmarkDotNet
+0.15.8, `ShortRun` with 3 launches). Allocations are exact; speed is a same-run ratio, per launch, against
+`Dictionary<int,int>` add-then-lookup. Background apps (chat clients, a browser) were open and the process
+was not pinned to cores, so read the launch range as the noise floor.
 
-| N | `Dictionary<string,int>` | `SpanDictionary<string,int>` | BCL alloc | ZA alloc |
-|------:|---:|---:|---:|---:|
-| 100 | 1.00 | 0.64 | 7,392 B | 0 B |
-| 1,000 | 1.00 | 0.60 | 73,168 B | 0 B |
+| N | `Dictionary<int,int>` | `SpanDictionary<int,int>` | Launch range | BCL alloc | ZA alloc |
+|------:|---:|---:|---:|---:|---:|
+| 100 | 1.00 | 0.43 | 0.43 | 7,312 B | 0 B |
+| 1,000 | 1.00 | 0.53 | 0.51–0.56 | 73,088 B | 0 B |
+
+### Lookup: hit, miss and miss after churn
+
+`DictionaryLookupBenchmarks` compares `TryGetValue` on 1,000 `int` keys against `Dictionary<int,int>` (the
+baseline) for a hit, a miss, and a miss after 100,000 remove/add pairs at a fixed count. Open addressing now
+mixes the hash (golden-ratio multiply, high bits), masks instead of dividing, and counts tombstones toward the
+load factor, so a miss ends at an Empty slot within a few probes even after churn; `DictionaryChurnTests` pins
+that by probe count, not by time.
+
+Same machine, date and settings as above. Ratios are `HeapSpanDictionary<int,int>` (build-and-hit:
+`SpanDictionary<int,int>`) over `Dictionary<int,int>`, measured per launch.
+
+| Case | `Dictionary<int,int>` | ZeroAlloc | Launch range | BCL alloc | ZA alloc |
+|---|---:|---:|---:|---:|---:|
+| Hit | 1.00 | 0.70 | 0.70–0.71 | 0 B | 0 B |
+| Miss | 1.00 | 1.03 | 1.02–1.06 | 0 B | 0 B |
+| Miss after churn | 1.00 | 0.91 | 0.89–0.95 | 0 B | 0 B |
+| Build and hit | 1.00 | 1.13 | 1.12–1.14 | 22,112 B | 0 B |
+
+A miss costs about the same as the BCL dictionary, fresh or churned. Churn no longer degrades it.
 
 > `SpanDictionary` allocates **0 bytes** because its entry array is rented from `ArrayPool<T>` and returned on `Dispose`. The open-addressing layout (no `Node` objects, no bucket chains) also eliminates the per-entry allocation overhead found in `Dictionary`.
 
