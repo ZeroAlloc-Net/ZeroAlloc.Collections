@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.0.2](https://github.com/ZeroAlloc-Net/ZeroAlloc.Collections/compare/v2.0.1...v2.0.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* empty PooledQueue and RingBuffer on Dispose ([#251](https://github.com/ZeroAlloc-Net/ZeroAlloc.Collections/issues/251)) ([09bdd17](https://github.com/ZeroAlloc-Net/ZeroAlloc.Collections/commit/09bdd17da9ff7f0e27ae6043518f03d8fd1619c9))
+
+
+### Performance Improvements
+
+* mix hashes, count tombstones and mask probes in span dictionaries ([#243](https://github.com/ZeroAlloc-Net/ZeroAlloc.Collections/issues/243)) ([cf747bc](https://github.com/ZeroAlloc-Net/ZeroAlloc.Collections/commit/cf747bce9c173bad75b58f8e42b8a49458973114))
+
 ## [2.0.1](https://github.com/ZeroAlloc-Net/ZeroAlloc.Collections/compare/v2.0.0...v2.0.1) (2026-11-22)
 
 
