@@ -158,7 +158,7 @@ public ref struct RingBuffer<T>
     }
 
     /// <summary>
-    /// Returns the rented array to the pool.
+    /// Returns the rented array to the pool and empties the buffer. Safe to call multiple times.
     /// </summary>
     public void Dispose()
     {
@@ -166,6 +166,9 @@ public ref struct RingBuffer<T>
         {
             _pool.Return(_array, clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<T>());
             _array = null;
+            _head = 0;
+            _tail = 0;
+            _count = 0;
         }
     }
 }

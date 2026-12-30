@@ -149,7 +149,7 @@ public double RollingAverage(ReadOnlySpan<double> samples, int windowSize)
 
 `Clear()` resets head, tail, and count to zero and clears references for reference types. The rented buffer is retained.
 
-`Dispose()` returns the rented buffer to the pool. On `HeapRingBuffer` it also empties the buffer, so `Count` is 0 and a `foreach` yields nothing. It is safe to call more than once.
+`Dispose()` returns the rented buffer to the pool and empties the buffer on both variants, so `Count` is 0 and a `foreach` yields nothing. It is safe to call more than once.
 
 ## API Reference
 
@@ -167,7 +167,7 @@ public double RollingAverage(ReadOnlySpan<double> samples, int windowSize)
 | Method | `bool TryPeek(out T item)` | Reads the head without removing; returns `false` if empty. |
 | Method | `void Clear()` | Resets head, tail, and count; retains buffer. |
 | Method | `Enumerator GetEnumerator()` | Returns a zero-alloc ref struct enumerator (FIFO order). |
-| Method | `void Dispose()` | Returns the rented buffer to the pool. |
+| Method | `void Dispose()` | Returns the rented buffer to the pool and empties the buffer: `Count` is 0 and a `foreach` yields nothing. Safe to call more than once. |
 
 ### HeapRingBuffer&lt;T&gt; (sealed class : IReadOnlyCollection&lt;T&gt;, IDisposable)
 
