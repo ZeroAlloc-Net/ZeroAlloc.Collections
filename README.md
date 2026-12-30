@@ -15,8 +15,10 @@ whose `ref struct` forms add, look up and enumerate with 0 B allocated, NativeAO
 - **0 B on the hot path, asserted in CI.** The `ref struct` collections add, look up and enumerate with
   0 B allocated per call; `AllocationTests` fails CI if any of them allocates.
 - **Faster than the BCL as well.** Adding 1,000 items to a `PooledList<int>` takes 0.63× the time of
-  `List<int>`, which allocates 8,424 B in the same run. Stacks, queues and dictionaries take 0.6–0.8×,
-  and a `RingBuffer<int>` takes 0.47× a pre-sized `Queue<int>`.
+  `List<int>`, which allocates 8,424 B in the same run. Stacks and queues take 0.6–0.8×, adding and
+  then looking up 1,000 entries in a `SpanDictionary<int,int>` takes 0.53×, and a `RingBuffer<int>`
+  takes 0.47× a pre-sized `Queue<int>`. Not every dictionary path is faster: a lookup miss costs about
+  the same as in `Dictionary<int,int>`.
 - **Works under NativeAOT and trimming.** No reflection and no runtime code generation; every PR
   publishes and runs an AOT sample.
 - **Compile-time diagnostics instead of runtime surprises.** `ZAC001` warns when a pooled collection is
@@ -78,6 +80,7 @@ BenchmarkDotNet, N = 1,000. Time is the same-run ratio against the BCL type; all
 | Add N items | `List<int>` | 0.63× | 8,424 B | 0 B |
 | Push and pop N items | `Stack<int>` | 0.62× | 8,424 B | 0 B |
 | Enqueue and dequeue N items | `Queue<int>` | 0.79× | 8,432 B | 0 B |
+| Add and look up N entries | `Dictionary<int,int>` | 0.53× | 73,088 B | 0 B |
 | Write and read N items, capacity known | `Queue<int>` | 0.47× | 4,064 B | 0 B |
 
 The `Heap*` classes enumerate with public struct enumerators, so their `foreach` allocates nothing either. Every workload, with the full numbers: [docs/performance.md](https://github.com/ZeroAlloc-Net/ZeroAlloc.Collections/blob/main/docs/performance.md).
