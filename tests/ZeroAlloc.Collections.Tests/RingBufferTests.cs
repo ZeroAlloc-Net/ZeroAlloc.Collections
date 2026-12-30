@@ -126,4 +126,22 @@ public class RingBufferTests
         buf.Dispose();
         buf.Dispose();
     }
+
+    [Fact]
+    public void Dispose_EmptiesTheBuffer()
+    {
+        var buf = new RingBuffer<int>(2);
+        buf.TryWrite(1);
+        buf.TryWrite(2);
+        buf.Dispose();
+
+        Assert.Equal(0, buf.Count);
+        Assert.True(buf.IsEmpty);
+        Assert.False(buf.IsFull);
+        var yielded = 0;
+        foreach (var _ in buf) yielded++;
+        Assert.Equal(0, yielded);
+        Assert.False(buf.TryPeek(out _));
+        Assert.False(buf.TryRead(out _));
+    }
 }

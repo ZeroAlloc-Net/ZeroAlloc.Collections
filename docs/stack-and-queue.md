@@ -189,7 +189,7 @@ int[] arr = queue.ToArray(); // [10, 20, 30]
 Both stack and queue follow the same conventions:
 
 - `Clear()` resets count (and head/tail for queue) to zero, clears references for reference types, and retains the rented buffer.
-- `Dispose()` returns the rented buffer to the pool. Safe to call multiple times. `HeapPooledStack` and `HeapPooledQueue` also empty the collection on `Dispose()`: `Count` is 0 and a `foreach` yields nothing.
+- `Dispose()` returns the rented buffer to the pool. Safe to call multiple times. `HeapPooledStack`, `PooledQueue` and `HeapPooledQueue` also empty the collection on `Dispose()`: `Count` is 0 and a `foreach` yields nothing.
 
 ---
 
@@ -289,7 +289,7 @@ public void BreadthFirst(TreeNode root, Action<TreeNode> visit)
 | Method | `void Clear()` | Resets head, tail, and count; retains buffer. |
 | Method | `T[] ToArray()` | New array in FIFO order. |
 | Method | `Enumerator GetEnumerator()` | Zero-alloc ref struct enumerator (FIFO order). |
-| Method | `void Dispose()` | Returns the rented buffer to the pool. |
+| Method | `void Dispose()` | Returns the rented buffer to the pool and empties the queue: `Count` is 0 and a `foreach` yields nothing. Safe to call more than once. |
 
 ### HeapPooledQueue&lt;T&gt; (sealed class : IReadOnlyCollection&lt;T&gt;, IDisposable)
 

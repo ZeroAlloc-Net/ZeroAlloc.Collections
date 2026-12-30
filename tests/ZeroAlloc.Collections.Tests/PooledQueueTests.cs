@@ -130,4 +130,36 @@ public class PooledQueueTests
         queue.Dispose();
         queue.Dispose();
     }
+
+    [Fact]
+    public void Dispose_EmptiesTheQueue()
+    {
+        var queue = new PooledQueue<int>(4);
+        queue.Enqueue(1);
+        queue.Enqueue(2);
+        queue.Dispose();
+
+        Assert.Equal(0, queue.Count);
+        Assert.True(queue.IsEmpty);
+        var yielded = 0;
+        foreach (var _ in queue) yielded++;
+        Assert.Equal(0, yielded);
+        Assert.False(queue.TryPeek(out _));
+        Assert.False(queue.TryDequeue(out _));
+        Assert.Empty(queue.ToArray());
+    }
+
+    [Fact]
+    public void Enqueue_AfterDispose_HoldsOnlyTheNewItem()
+    {
+        var queue = new PooledQueue<int>(4);
+        queue.Enqueue(1);
+        queue.Enqueue(2);
+        queue.Dispose();
+
+        queue.Enqueue(3);
+
+        Assert.Equal(new[] { 3 }, queue.ToArray());
+        queue.Dispose();
+    }
 }
